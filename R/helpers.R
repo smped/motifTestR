@@ -19,15 +19,6 @@
     slot(pwm, "motif")
 }
 
-#' @keywords internal
-.viewMapFromXStringset <- function(stringset){
-    stopifnot(is(stringset, "XStringSet"))
-    # Form a map from the original sequences to a views object
-    map <- data.frame(end = cumsum(width(stringset)), width = width(stringset))
-    map$start <- map$end - map$width + 1
-    map$names <- names(stringset)
-    map
-}
 
 #' @keywords internal
 #' @importClassesFrom universalmotif universalmotif
@@ -82,7 +73,7 @@
             stopifnot(length(wd) == 1) # Enforce a fixed width
         }
     } else {
-        stopifnot(is(matches, "list") & !is(matches, "data.frame"))
+        stopifnot(is(matches, "SplitDataFrameList"))
         hasCols <- vapply(
             matches, \(x) all(reqdCols %in% colnames(x)), logical(1)
         )
@@ -140,68 +131,4 @@
     matches
 }
 
-#' @importFrom IRanges Views
-#' @import Biostrings
-#' @keywords internal
-.hasPwmMatch <- function(pwm, stringset, rc = TRUE, min_score = "50%", ...) {
-    ## Returns a logical vector the same length as the input stringset
-    ## Checks & the map
-    pwm <- .checkPWM(pwm)
-    stopifnot(is(stringset, "XStringSet"))
 
-    ## Handle empty stringsets
-    n <- length(stringset)
-    seq_with_hits <- NULL
-
-    if (n > 0) {
-        map <- .viewMapFromXStringset(stringset)
-        # Form the entire XStringSetList into a Views object
-        views <- Views(
-            unlist(stringset), start = map$start, width = map$width,
-            names = map$names
-        )
-        hits <- matchPWM(pwm, views, min.score = min_score, ...)
-        if (rc) {
-            rev_pwm <- reverseComplement(pwm)
-            hits_rev <- matchPWM(rev_pwm, views, min.score = min_score, ...)
-            hits <- c(hits, hits_rev)
-        }
-        seq_with_hits <- findInterval(start(hits), map$start)
-    }
-    seq_len(n) %in% seq_with_hits
-
-}
-
-#' @importFrom IRanges Views
-#' @import Biostrings
-#' @keywords internal
-.hasClusterMatch <- function(cl, stringset, rc = TRUE, min_score = "50%", ...){
-
-    ## Returns a logical vector the same length as the input stringset
-    ## Checks & the map
-    cl <- lapply(cl, .checkPWM)
-    stopifnot(is(stringset, "XStringSet"))
-
-    ## Handle empty stringsets
-    n <- length(stringset)
-    seq_with_hits <- NULL
-
-    if (rc) {
-        cl <- c(cl, lapply(cl, reverseComplement))
-    }
-
-    if (n > 0) {
-        map <- .viewMapFromXStringset(stringset)
-        # Form the entire XStringSetList into a Views object
-        views <- Views(
-            unlist(stringset), start = map$start, width = map$width,
-            names = map$names
-        )
-        hits <- lapply(cl, matchPWM, subject = views, min.score = min_score, ...)
-        starts <- unlist(lapply(hits, start))
-        starts <- unique(sort(starts))
-        seq_with_hits <- findInterval(starts, map$start)
-    }
-    seq_len(n) %in% seq_with_hits
-
-}

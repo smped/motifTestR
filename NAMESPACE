@@ -14,18 +14,17 @@ export(testClusterPos)
 export(testMotifEnrich)
 export(testMotifPos)
 exportMethods(makeRMRanges)
-import(Biostrings)
 import(GenomicRanges)
 import(ggplot2)
 importClassesFrom(universalmotif,universalmotif)
-importFrom(Biostrings,width)
+importFrom(Biostrings,
+  DNAStringSet,
+  consensusMatrix,
+  width
+)
+importFrom(GenomicRanges,findOverlaps)
 importFrom(IRanges,
-  DataFrameList,
-  IRanges,
-  IRangesList,
   IntegerList,
-  Views,
-  findOverlaps,
   overlapsAny,
   width
 )
@@ -38,7 +37,11 @@ importFrom(S4Vectors,
   splitAsList,
   subjectHits
 )
-importFrom(Seqinfo,seqinfo)
+importFrom(Seqinfo,
+  "seqlevels<-",
+  seqinfo,
+  seqlevels
+)
 importFrom(graphics,abline)
 importFrom(harmonicmeanp,p.hmp)
 importFrom(matrixStats,colSds)

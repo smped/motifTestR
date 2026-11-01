@@ -69,8 +69,7 @@
 testClusterPos <- function(
         x, stringset, binwidth = 10, abs = FALSE, rc = TRUE, min_score = "50%",
         break_ties = "all", alt = c("greater", "less", "two.sided"),
-        sort_by = c("p", "none"), mc.cores = 1,
-        ...
+        sort_by = c("p", "none"), mc.cores = 1, ...
 ) {
 
     cols <- c(
@@ -95,15 +94,15 @@ testClusterPos <- function(
         if (all(clust_lens == 1)) stop("All clusters cannot contain a single motif")
         cl <- lapply(x, .cleanMotifList)
         matches <- getClusterMatches(
-            cl, stringset, rc, min_score, TRUE, break_ties, mc.cores, ...
+            cl = cl, stringset = stringset, rc = rc, min_score =  min_score,
+            best_only = TRUE, break_ties = break_ties, mc.cores = mc.cores, ...
         )
     }
     if (is.null(matches)) stop("Couldn't determine structure of input")
 
     out <- mclapply(
-        matches, .testSingleClusterPos, binwidth = binwidth, abs = abs, rc = rc,
-        min_score = min_score, break_ties = break_ties, alt = alt, ...,
-        mc.cores = mc.cores
+        matches, .testSingleClusterPos, binwidth = binwidth, abs = abs,
+        alt = alt, ..., mc.cores = mc.cores
     )
     out <- do.call("rbind", out)
     out$fdr <- p.adjust(out$p, "fdr")
@@ -114,9 +113,7 @@ testClusterPos <- function(
 }
 
 #' @keywords internal
-.testSingleClusterPos <- function(
-        matches, binwidth, abs, rc, min_score, break_ties, alt, ...
-) {
+.testSingleClusterPos <- function(matches, binwidth, abs, alt, ...) {
 
     ## This differs from the single motif case in that different width motifs
     ## may exist within a cluster. As a result, the boundary points need to be
@@ -140,7 +137,5 @@ testClusterPos <- function(
     lim <- (seq_width - max_width) / 2
     matches <- matches[abs(matches$from_centre) <= lim, ]
 
-    .testSingleMotifPos(
-        matches, binwidth, abs, rc, min_score, break_ties, alt, ...
-    )
+    .testSingleMotifPos(matches, binwidth, abs, alt, ...)
 }

@@ -33,16 +33,23 @@
 #' @param rc logical(1) Also find matches using the reverse complement of PWMs
 #' in the cluster
 #' @param min_score The minimum score to return a match
+#' @param pvalue,qvalue thresholds for returning amatch when using either as the
+#' threshold type
+#' @param threshold_type See \link[universalmotif]{scan_sequences}. Defaults to
+#' "logodds" for approximate compatiblity with earlier versions
 #' @param best_only logical(1) Only return the best match
 #' @param break_ties Method for breaking ties when only returning the best match
 #' Ignored when all matches are returned (the default)
-#' @param mc.cores Passed to \link[parallel]{mclapply}
-#' @param ... Passed to \link[Biostrings]{matchPWM}
+#' @param mc.cores Passed as `nthreads` to  \link[universalmotif]{scan_sequences}
+#' @param calc.pvals See \link[universalmotif]{scan_sequences}
+#' @param ... Passed to See \link[universalmotif]{scan_sequences}
 #'
 #' @return
-#' Output from getClusterMatches will be a list of DataFrames with columns:
+#' Output from getClusterMatches will be a SplitDataFrameList with columns:
 #' `seq`, `score`, `direction`, `start`, `end`, `from_centre`, `seq_width`,
-#' `motif` and `match`
+#' `motif` and `match`.
+#' If setting the threshold_type to be `pvalue` or `qvalue` these colusmn will
+#' also be returned
 #'
 #' The first three columns describe the sequence with matches, the score of
 #' the match and whether the match was found using the forward or reverse PWM.
@@ -76,15 +83,20 @@
 #' # Compare this to individual counts
 #' countPwmMatches(ex_pfm, ar_er_seq)
 #'
-#' @importFrom parallel mclapply
 #' @importFrom methods slot is
 #' @importClassesFrom universalmotif universalmotif
+#' @importFrom universalmotif convert_motifs to_list to_df scan_sequences
+#' @importFrom GenomicRanges findOverlaps
+#' @importFrom S4Vectors subjectHits queryHits mcols mcols<-
+#' @importFrom Seqinfo seqlevels seqlevels<-
+#' @importFrom stats setNames
 #' @export
 #' @rdname getClusterMatches
 getClusterMatches <- function(
-        cl, stringset, rc = TRUE, min_score = "50%", best_only = FALSE,
+        cl, stringset, rc = TRUE, min_score = "50%", pvalue = 1e-4,
+        qvalue = 0.05, threshold_type = "logodds", best_only = FALSE,
         break_ties = c("all", "random", "first", "last", "central"),
-        mc.cores = 1, ...
+        mc.cores = 1, calc.pvals = NULL, ...
 ) {
 
     stopifnot(is.list(cl))
@@ -92,297 +104,120 @@ getClusterMatches <- function(
     args <- c(as.list(environment()), list(...))
     args <- args[names(args) != "mc.cores"]
     nm_type <- "integer"
+    sq <- seqinfo(stringset)
     if (!is.null(names(stringset))) nm_type <- "character"
     if (!length(cl)) return(list())
     out <- NULL
 
-    # Form the entire XStringSetList into a Views object
-    map <- .viewMapFromXStringset(stringset)
-    views <- Views(
-        unlist(stringset), map$start, width = map$width, names = map$names
+    ## Check the min_score
+    if (!is.null(min_score)){
+        if (is.character(min_score)) {
+            stopifnot(grepl("%$", min_score))
+            min_score <- as.numeric(gsub("%$", "", min_score)) / 100
+        }
+    }
+    thresh <- pvalue
+    if (grepl("logodds", threshold_type)) {
+        thresh <- min_score
+        if (is.null(calc.pvals)) calc.pvals <- FALSE
+    } else {
+        calc.pvals <- TRUE
+    }
+    if (threshold_type == "qvalue") thresh <- qvalue
+    stopifnot(thresh > 0 & thresh < 1) # Would lead to silly results
+
+    ## Clusters should be a list where each element is a list of motifs
+    if (all(vapply(cl, \(x) all(vapply(x, is.matrix, logical(1))), logical(1)))) {
+        ## Each element is a list of named matrices
+        motif_list <- lapply(cl, \(x) lapply(x, convert_motifs) |> to_df())
+        motif_list <- lapply(motif_list, \(x) { x$name <- rownames(x); x })
+    } else if (all(vapply(cl, \(x) all(vapply(x, inherits, logical(1), "universalmotif")), logical(1)))) {
+        ## Each element is a list of universalmotif lists
+        motif_list <- lapply(cl, \(x) to_df(x))
+    } else if (all(vapply(cl, inherits, logical(1), "universalmotif_df"))) {
+        ## Each element is a universalmotif_df
+        motif_list <- cl
+    } else {
+        stop("Clusters must be lists of matrices or universalmotifs")
+    }
+    motif_list <- dplyr::bind_rows(motif_list, .id = "cluster") |> to_list()
+    cluster_map <- setNames(to_df(motif_list)$cluster, names(motif_list))
+    cl_names <- unique(cluster_map)
+
+    ## Maybe we find all matches within the complete set of matrices,
+    ## then reduce the ranges within each cluster?
+    matches <- scan_sequences(
+        motif_list, stringset, threshold = thresh, threshold.type = threshold_type,
+        RC = rc, nthreads = mc.cores, calc.pvals = calc.pvals,
+        return.granges = TRUE, ...
     )
+    seqlevels(matches) <- seqlevels(sq)
+    keep_mcols <- c("motif", "sequence.i", "score", "match", "pvalue", "qvalue")
+    mcols(matches) <- mcols(matches)[colnames(mcols(matches)) %in% keep_mcols]
+    matches$cluster <- factor(cluster_map[matches$motif], cl_names)
 
-    if (
-        all(vapply(cl, is, logical(1), "list")) |
-        all(vapply(cl, is, logical(1), "universalmotif"))
-    ) {
-        nm <- names(cl)
-        out <- vector("list", length(cl))
-        names(out) <- nm
-        ret_cols <- c(
-            "seq", "score", "direction", "start", "end", "from_centre",
-            "seq_width", "motif", "match"
-        )
-        cl <- lapply(cl, .cleanMotifList)
-        single_pwm <- vapply(cl, length, integer(1)) == 1
-        out[single_pwm] <- mclapply(
-            cl[single_pwm],
-            \(x) {
-                DF <- .getSinglePwmMatches(
-                    x[[1]], views = views, rc = rc,
-                    min_score = min_score, best_only = best_only,
-                    break_ties = break_ties, nm_type = nm_type
-                )
-                DF$motif <- rep_len(names(x), nrow(DF))
-                DF[ret_cols]
-            },  mc.cores = mc.cores
-        )
-        out[!single_pwm] <- mclapply(
-            cl[!single_pwm], .getClusterPwmMatches, views = views,
-            rc = rc, min_score = min_score, best_only = best_only,
-            break_ties = break_ties, nm_type = nm_type, mc.cores = mc.cores
-        )
-    }
-    if (all(vapply(cl, is, logical(1), "matrix"))) {
-        args$nm_type <- nm_type
-        args$stringset <- NULL
-        args$views <- views
-        out <- do.call(".getClusterPwmMatches", args)
-    }
+    col_to_rank <- ifelse(grepl("value", threshold_type), threshold_type, "score")
+    mcols(matches)[["by"]] <- mcols(matches)[[col_to_rank]]
+    if (col_to_rank == "score") mcols(matches)[["by"]] <- -mcols(matches)[["by"]]
 
-    if (is.null(out)) message("Could not determine clusters")
-    out
+    matchlist <- splitAsList(matches, matches$cluster)
+    matchlist[table(cluster_map)[cl_names] > 1] <- endoapply(
+        matchlist[table(cluster_map)[cl_names] > 1],
+        \(x) {
+            ## Sort to ensure selected matches ar the highest scoring
+            x <- sort(
+                x, decreasing=FALSE, ignore.strand=FALSE, by = ~sequence.i + by
+            )
+            new_x <- reduce(x)
+            ol <- findOverlaps(new_x, x)
+            i <- subjectHits(ol)[!duplicated(queryHits(ol))]
+            mcols(new_x) <- mcols(x)[i, ]
+            new_x
+        }
+    )
+    matchlist <- sort(matchlist)
+
+    res_df <- as.data.frame(unname(unlist(matchlist)))
+    out <- list(
+        seq = as(res_df$seqnames, nm_type),
+        score = res_df$score,
+        direction = factor(
+            c("F", "R")[as.integer(res_df$strand)], levels = c("F", "R")
+        ),
+        start = res_df$start,
+        end = res_df$end,
+        from_centre = numeric(),
+        seq_width = width(stringset)[res_df$sequence.i],
+        motif = res_df$motif,
+        match = as(res_df$match, is(stringset)[[1]])
+    )
+    out$from_centre <- (out$start + out$end - out$seq_width) / 2
+    if (calc.pvals) {
+        out$pvalue <- res_df$pvalue
+        out$qvalue <- res_df$qvalue
+    }
+    split(as(out, "DataFrame"), res_df$cluster)
 
 }
-#' @importFrom methods is
 #' @export
 #' @rdname getClusterMatches
 countClusterMatches <- function(
-        cl, stringset, rc = TRUE, min_score = "50%", mc.cores = 1, ...
+        cl, stringset, rc = TRUE, min_score = "50%", pvalue = 1e-4,
+        qvalue = 0.05, threshold_type = "logodds", best_only = FALSE,
+        break_ties = "all", mc.cores = 1, calc.pvals = NULL, ...
 ) {
 
-    stopifnot(is.list(cl))
-    out <- NULL
-    if (!length(cl)) return(out)
-
-    is_clust_list <- all(vapply(cl, is, logical(1), "list"))
-    is_motif_list <- (
-        all(vapply(cl, is, logical(1), "universalmotif")) |
-            all(vapply(cl, is, logical(1), "matrix"))
+    res <- getClusterMatches(
+        cl, stringset, rc, min_score, pvalue, qvalue, threshold_type,
+        best_only, break_ties, mc.cores, calc.pvals, ...
     )
-    if (!is_clust_list & is_motif_list) cl <- list(cl)
-    cl <- lapply(cl, \(x) lapply(x, .checkPWM))
-    cl <- lapply(cl, .cleanMotifList)
-    nm <- names(cl)
-
-    # Form the entire XStringSetList into a Views object
-    map <- .viewMapFromXStringset(stringset)
-    views <- Views(
-        unlist(stringset), map$start, width = map$width, names = map$names
-    )
-
-    single_pwm <- vapply(cl, length, integer(1)) == 1
-    out <- vector("list", length(cl))
-    names(out) <- nm
-    out[single_pwm] <- mclapply(
-        cl[single_pwm],
-        \(x) .countSinglePwmMatches(x[[1]], views, rc, min_score),
-        mc.cores = mc.cores
-    )
-    out[!single_pwm] <- mclapply(
-        cl[!single_pwm],
-        .getClusterPwmMatches, views = views, rc = rc,
-        min_score = min_score, counts_only = TRUE, mc.cores = mc.cores
-    )
-    out <- unlist(out)
-
-    if (is.null(out)) message("Could not determine clusters")
-    out
+    vapply(res, nrow, integer(1))
 
 }
 
-
-#' @import Biostrings
-#' @importFrom IRanges Views IRangesList DataFrameList findOverlaps
-#' @importFrom S4Vectors mcols<- queryHits subjectHits
-#' @keywords internal
-.getClusterPwmMatches <- function(
-        cl, views, rc, min_score, best_only = FALSE, break_ties,
-        nm_type = "integer", counts_only = FALSE, ...
-){
-
-    ## Checks
-    cl <- lapply(cl, .checkPWM)
-    stopifnot(is(views, "XStringViews"))
-    ## Handle empty stringsets
-    empty_df <- .emptyPwmDF(nm_type)
-    empty_df$motif <- character()
-    cols <- c(
-        "seq", "score", "direction", "start", "end", "from_centre",
-        "seq_width", "motif", "match"
-    )
-    if (!length(views)) return(empty_df[cols])
-
-    # Find all hits
-    hits <- lapply(
-        cl, matchPWM, subject = views, min.score = min_score, with.score = TRUE,
-        ...
-    )
-    .add_dir <- function(x, dir) {
-        mcols(x)$direction <- rep_len(dir, length(x))
-        x
-    }
-    hits <- lapply(hits, .add_dir, dir = "F")
-    hits_rev <- list()
-    if (rc) {
-        rev_cl <- lapply(cl, reverseComplement)
-        hits_rev <- lapply(
-            rev_cl, matchPWM, subject = views, min.score = min_score,
-            with.score = TRUE, ...
-        )
-        hits_rev <- lapply(hits_rev, .add_dir, dir = "R")
-    }
-
-    ## Combine Hits
-    ir <- lapply(c(hits, hits_rev), slot, "ranges")
-    all_hits <- unlist(IRangesList(ir))
-    if (length(all_hits) == 0 & !counts_only) return(empty_df)
-
-    ## Add mcols if we have hits
-    mcols(all_hits) <- unlist(DataFrameList(lapply(c(hits, hits_rev), mcols)))
-    mcols(all_hits)$motif <- names(all_hits)
-    all_hits <- unname(all_hits)
-    ## Sort by decreasing relative score to enable selecting the highest scoring
-    max_scores <- vapply(cl, maxScore, numeric(1))
-    prop <- mcols(all_hits)$score / max_scores[mcols(all_hits)$motif]
-    mcols(all_hits)$prop <- prop
-    all_hits <- all_hits[order(prop, decreasing = TRUE)]
-    merged_hits <- IRanges::reduce(all_hits) # Will be in positional order
-    if (counts_only) return(length(merged_hits))
-
-    ## For overlapping hits, choose the one with highest relative score (first)
-    ol <- findOverlaps(all_hits, merged_hits)
-    best <- queryHits(ol)[!duplicated(subjectHits(ol))]
-    final_hits <- sort(all_hits[best])
-
-    ## Map back to the original Views
-    map <- as.data.frame(views@ranges)
-    hits_to_map <- findInterval(start(final_hits), map$start)
-    w <- width(final_hits)
-
-    ## Form the output
-    out <- mcols(final_hits)
-    out$direction <- factor(out$direction, levels = c("F", "R"))
-    out$seq <- hits_to_map
-    out$start <- as.integer(start(final_hits) - c(0, map$end)[hits_to_map])
-    out$end <- as.integer(out$start + w - 1)
-    out$seq_width <- width(views[out$seq])
-    out$from_centre <- (out$start + out$end - out$seq_width) / 2
-
-    ## The match itself
-    to_rev <- out$direction == "R"
-    i <- map$start[out$seq] - 1
-    seq <- unlist(unname(views))
-    out$match <- as(
-        Views(seq, start = i + out$start, end = i + out$end), "XStringSet"
-    )
-    out$match[to_rev] <- reverseComplement(out$match[to_rev])
-
-    ## Setup any named strings to appear in the same order
-    if (nm_type == "character") {
-        out$seq <- factor(map$names[hits_to_map], map$names)
-        out$seq <- droplevels(out$seq)
-    }
-
-    ## The final object
-    if (best_only) out <- .getBestMatch(out, break_ties, score_col = "prop")
-    o <- order(out$seq, out$start)
-    if (nm_type == "character") out$seq <- as.character(out$seq)
-    out[o, cols]
-
-}
-
-#' @import Biostrings
-#' @keywords internal
-.countSinglePwmMatches <- function(
-        pwm, views, rc = TRUE, min_score = "50%", ...
-){
-    ## Checks & the map
-    pwm <- .checkPWM(pwm)
-
-    # Form the entire XStringSetList into a Views object
-    n_matches <- countPWM(pwm, views, min.score = min_score, ...)
-    if (rc)
-        n_matches <- c(
-            n_matches,
-            countPWM(reverseComplement(pwm), views, min.score = min_score, ...)
-        )
-
-    as.integer(sum(n_matches))
-}
-
-#' @import Biostrings
-#' @importFrom IRanges Views IRanges
-#' @importFrom S4Vectors DataFrame mcols mcols<-
-#' @importFrom methods as is
-#' @importFrom stats setNames
-#' @keywords internal
-.getSinglePwmMatches <- function(
-        pwm, views, rc, min_score, best_only = FALSE, break_ties, nm_type,
-        ...
-){
-
-    ## Checks
-    pwm <- .checkPWM(pwm)
-    stopifnot(is(views, "XStringViews"))
-    ## Handle empty stringsets
-    if (!length(views)) return(.emptyPwmDF(nm_type))
-
-    hits <- matchPWM(pwm, views, min.score = min_score, with.score = TRUE)
-    mcols(hits)$direction <- rep_len("F", length(hits))
-    if (rc) {
-        rev_pwm <- reverseComplement(pwm)
-        hits_rev <- matchPWM(
-            rev_pwm, views, min.score = min_score, with.score = TRUE
-        )
-        mcols(hits_rev)$direction <- rep_len("R", length(hits_rev))
-        hits <- c(hits, hits_rev)
-        hits <- hits[!duplicated(IRanges(hits))] # Remove strict palindromic hits
-    }
-
-    ## Setup the return object as empty for any cases without matches
-    if (length(hits) == 0) return(.emptyPwmDF(nm_type))
-
-    ## Form it as a list, the eventually wrap into a DF
-    cols <- c(
-        "seq", "score", "direction", "start", "end", "from_centre",
-        "seq_width", "match"
-    )
-    out <- mcols(hits)
-    out$direction <- factor(out$direction, levels = c("F", "R"))
-
-    ## Map back to the original Views
-    map <- as.data.frame(views@ranges)
-    hits_to_map <- findInterval(start(hits), map$start)
-    w <- width(hits)
-
-    ## Form the output
-    out$seq <- hits_to_map
-    out$start <- as.integer(start(hits) - c(0, map$end)[hits_to_map])
-    out$end <- as.integer(out$start + w - 1)
-    out$seq_width <- width(views[out$seq])
-    out$from_centre <- (out$start + out$end - out$seq_width) / 2
-
-    ## The match itself
-    to_rev <- out$direction == "R"
-    out$match <- as(hits, "XStringSet")
-    out$match[to_rev] <- reverseComplement(out$match[to_rev])
-
-    ## Setup any named strings to appear in the same order
-    if (nm_type == "character") {
-        out$seq <- factor(map$names[hits_to_map], map$names)
-        out$seq <- droplevels(out$seq)
-    }
-
-    ## The final object
-    if (best_only) out <- .getBestMatch(out, break_ties)
-    o <- order(out$seq, out$start)
-    if (nm_type == "character") out$seq <- as.character(out$seq)
-    out[o, cols]
-
-}
 
 #' @importFrom S4Vectors DataFrame
+#' @importFrom Biostrings DNAStringSet
 #' @keywords internal
 .emptyPwmDF <- function(nm_type){
     DataFrame(

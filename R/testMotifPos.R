@@ -88,7 +88,7 @@
 #'
 #'
 #' @importFrom parallel mclapply
-#' @importFrom stats p.adjust
+#' @importFrom stats p.adjust setNames
 #' @export
 testMotifPos <- function(
         x, stringset, binwidth = 10, abs = FALSE, rc = TRUE,
@@ -101,17 +101,18 @@ testMotifPos <- function(
     valid_cl <- c("matrix", "universalmotif", "DataFrame")
     if (any(vapply(valid_cl, \(cl) is(x, cl), logical(1)))) {
         needs_name <- !is(x, "universalmotif")
-        x <- list(x)
-        if (needs_name) names(x) <- "motif1"
+        if (is.matrix(x)) x <- list(x)
+        if (is(x, "DataFrame")) x <- split(x, rep(1, nrow(x)))
+        if (needs_name & length(x)) names(x) <- "motif1"
     }
-    if (!is.list(x))
+    if (!(is.list(x) | is(x, "SplitDataFrameList")))
         stop("Input should be provided as a list, PWM/matrix or DF of matches")
 
     ## Handle a list of PWMs
     isPWM <- vapply(
         x, \(el) is(el, "matrix") | is(el, "universalmotif"), logical(1)
     )
-    if (all(isPWM)) {
+    if (all(isPWM) & length(isPWM)) {
         ## Ensure all sequences are the same width
         if (length(unique(width(stringset))) != 1)
             stop("All sequences are required to be the same width")
@@ -130,6 +131,15 @@ testMotifPos <- function(
         "start", "end", "centre", "width", "total_matches", "matches_in_region",
         "expected", "enrichment", "prop_total", "p", "fdr", "consensus_motif"
     )
+    if (!length(matches)) {
+      out <- setNames(lapply(cols, \(x) integer()), cols)
+      out[c("expected", "enrichment", "prop_total", "p", "fdr")] <- lapply(
+          c("expected", "enrichment", "prop_total", "p", "fdr"), \(x) numeric()
+      )
+      out <- as.data.frame(out)
+      out$consensus_motif <- list()
+      return(out)
+    }
 
     out <- mclapply(
         matches, .testSingleMotifPos, binwidth = binwidth, abs = abs,
@@ -146,6 +156,7 @@ testMotifPos <- function(
 
 #' @importFrom harmonicmeanp p.hmp
 #' @importFrom stats binom.test
+#' @importFrom Biostrings  consensusMatrix
 #' @keywords internal
 .testSingleMotifPos <- function(matches, binwidth, abs, alt, ...) {
 

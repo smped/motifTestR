@@ -228,18 +228,12 @@ testMotifEnrich <- function(
     type <- match.arg(type)
 
     if (type == "pwm") {
-
-        matches_ss <- getPwmMatches(x, stringset, mc.cores = mc.cores, ...)
+        matches_ss <- getPwmMatches(x, ss, mc.cores = mc.cores, ...)
         matches_bg <- getPwmMatches(x, bg, mc.cores = mc.cores, ...)
-
     }
     if (type == "cluster") {
-        matches_ss <- mclapply(
-            x, .hasClusterMatch, stringset = ss, ..., mc.cores = mc.cores
-        )
-        matches_bg <- mclapply(
-            x, .hasClusterMatch, stringset = bg, ..., mc.cores = mc.cores
-        )
+        matches_ss <- getClusterMatches(x, ss, mc.cores = mc.cores, ...)
+        matches_bg <- getClusterMatches(x, bg, mc.cores = mc.cores, ...)
     }
     n_matches_ss <- vapply(matches_ss, \(x) length(unique(x$seq)), integer(1)) + pc
     n_matches_bg <- vapply(matches_bg, \(x) length(unique(x$seq)), integer(1)) + pc

@@ -22,6 +22,7 @@ Depends:
   R (>= 4.5.0),
 Imports:
   Seqinfo,
+  dplyr,
   graphics,
   harmonicmeanp,
   IRanges,

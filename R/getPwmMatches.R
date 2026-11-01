@@ -73,6 +73,7 @@
 #' @importFrom universalmotif to_list to_df
 #' @importFrom Biostrings width
 #' @importFrom methods as
+#' @importFrom S4Vectors endoapply
 #' @importClassesFrom universalmotif universalmotif
 #' @export
 getPwmMatches <- function(
@@ -144,7 +145,7 @@ getPwmMatches <- function(
     o <- order(out$seq)
     out <- split(as(out, "DataFrame")[o,], matches$motif[o])
 
-    if (best_only) out <- lapply(out, .getBestMatch, ties = break_ties)
+    if (best_only) out <- endoapply(out, .getBestMatch, ties = break_ties)
     if (pwm_was_matrix) out <- out[[1]]
     out
 }

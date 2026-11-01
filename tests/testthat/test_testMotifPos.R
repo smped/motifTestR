@@ -59,6 +59,7 @@ test_that("List input works", {
 })
 
 test_that("testMotifPos errors correctly", {
+    ## Need to rethink handling of empty matches
     empty <- testMotifPos(matches[0,])
     expect_true(nrow(empty) == 0)
     expect_true(is(empty, "data.frame"))

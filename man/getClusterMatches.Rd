@@ -10,9 +10,13 @@ getClusterMatches(
   stringset,
   rc = TRUE,
   min_score = "50\%",
+  pvalue = 1e-04,
+  qvalue = 0.05,
+  threshold_type = "logodds",
   best_only = FALSE,
   break_ties = c("all", "random", "first", "last", "central"),
   mc.cores = 1,
+  calc.pvals = NULL,
   ...
 )
 
@@ -21,7 +25,13 @@ countClusterMatches(
   stringset,
   rc = TRUE,
   min_score = "50\%",
+  pvalue = 1e-04,
+  qvalue = 0.05,
+  threshold_type = "logodds",
+  best_only = FALSE,
+  break_ties = "all",
   mc.cores = 1,
+  calc.pvals = NULL,
   ...
 )
 }
@@ -36,19 +46,29 @@ in the cluster}
 
 \item{min_score}{The minimum score to return a match}
 
+\item{pvalue, qvalue}{thresholds for returning amatch when using either as the
+threshold type}
+
+\item{threshold_type}{See \link[universalmotif]{scan_sequences}. Defaults to
+"logodds" for approximate compatiblity with earlier versions}
+
 \item{best_only}{logical(1) Only return the best match}
 
 \item{break_ties}{Method for breaking ties when only returning the best match
 Ignored when all matches are returned (the default)}
 
-\item{mc.cores}{Passed to \link[parallel]{mclapply}}
+\item{mc.cores}{Passed as \code{nthreads} to  \link[universalmotif]{scan_sequences}}
 
-\item{...}{Passed to \link[Biostrings]{matchPWM}}
+\item{calc.pvals}{See \link[universalmotif]{scan_sequences}}
+
+\item{...}{Passed to See \link[universalmotif]{scan_sequences}}
 }
 \value{
-Output from getClusterMatches will be a list of DataFrames with columns:
+Output from getClusterMatches will be a SplitDataFrameList with columns:
 \code{seq}, \code{score}, \code{direction}, \code{start}, \code{end}, \code{from_centre}, \code{seq_width},
-\code{motif} and \code{match}
+\code{motif} and \code{match}.
+If setting the threshold_type to be \code{pvalue} or \code{qvalue} these colusmn will
+also be returned
 
 The first three columns describe the sequence with matches, the score of
 the match and whether the match was found using the forward or reverse PWM.
